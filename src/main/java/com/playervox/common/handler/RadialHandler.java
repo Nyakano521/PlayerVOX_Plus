@@ -5,6 +5,7 @@ import com.playervox.common.event.VoxRadialSelectEvent;
 import com.playervox.common.network.NetworkHandler;
 import com.playervox.common.network.PacketPlaySound;
 import com.playervox.common.network.PacketRadialAck;
+import com.playervox.common.network.PacketStopRadialSound;
 import com.playervox.common.radial.RadialEntry;
 import com.playervox.common.radial.RadialRegistry;
 import com.playervox.common.radial.RadialSlotDefinition;
@@ -25,8 +26,15 @@ public class RadialHandler {
 
     /**
      * 处理客户端轮盘选择请求。
+     *
+     * @param stop true 表示再次选择了同一槽位：只广播停止，不播放新语音、不进入冷却
      */
-    public static void handleRadialSelect(ServerPlayer player, String slotId) {
+    public static void handleRadialSelect(ServerPlayer player, String slotId, boolean stop) {
+        if (stop) {
+            broadcastRadialStop(player, slotId);
+            return;
+        }
+
         // 获取玩家选择的语音包
         String packId = VoxSelectionManager.get(player.serverLevel()).getSelection(player.getUUID());
         if (packId == null || packId.isEmpty()) return;
@@ -46,7 +54,7 @@ public class RadialHandler {
             // 冷却中：发送空 ACK 给操作者，客户端静默
             NetworkHandler.INSTANCE.send(
                     PacketDistributor.PLAYER.with(() -> player),
-                    new PacketRadialAck(null, player.getId(), null, player.getName().getString(),
+                    new PacketRadialAck(null, player.getId(), slotId, null, player.getName().getString(),
                             player.getX(), player.getY(), player.getZ())
             );
             return;
@@ -83,14 +91,14 @@ public class RadialHandler {
         // 发送 ACK 给操作者本人（客户端收到后播放）
         NetworkHandler.INSTANCE.send(
                 PacketDistributor.PLAYER.with(() -> player),
-                new PacketRadialAck(sound, player.getId(), subtitle, player.getName().getString(),
+                new PacketRadialAck(sound, player.getId(), slotId, subtitle, player.getName().getString(),
                         player.getX(), player.getY(), player.getZ())
         );
 
-        // 广播 PacketPlaySound 给周围其他玩家
+        // 广播 PacketPlaySound 给周围其他玩家（附带槽位 ID，供同槽再次选择时停止）
         PacketPlaySound broadcastPacket = new PacketPlaySound(
                 sound, player.getId(), volume, 1.0f, subtitle, player.getName().getString(),
-                player.getX(), player.getY(), player.getZ()
+                player.getX(), player.getY(), player.getZ(), slotId
         );
         // 使用 NEAR 广播，排除操作者自己（操作者已通过 ACK 播放）
         for (ServerPlayer nearby : player.serverLevel().players()) {
@@ -106,5 +114,23 @@ public class RadialHandler {
 
         // 发布 Forge 事件，供第三方模组监听
         MinecraftForge.EVENT_BUS.post(new VoxRadialSelectEvent(player, slotId, packId));
+    }
+
+    /** 广播停止指令给附近（含操作者本人）的所有玩家 */
+    private static void broadcastRadialStop(ServerPlayer player, String slotId) {
+        if (slotId == null || slotId.isEmpty()) return;
+        PacketStopRadialSound stopPacket = new PacketStopRadialSound(player.getId(), slotId);
+        double radius = 16.0; // 与轮盘语音广播半径（volume * 16）一致
+        for (ServerPlayer nearby : player.serverLevel().players()) {
+            if (nearby.distanceToSqr(player) <= radius * radius) {
+                NetworkHandler.INSTANCE.send(
+                        PacketDistributor.PLAYER.with(() -> nearby),
+                        stopPacket
+                );
+            }
+        }
+        PlayerVoxMod.LOGGER.info("PlayerVOX: 轮盘语音手动停止 player={} slot={} pack={}",
+                player.getName().getString(), slotId,
+                VoxSelectionManager.get(player.serverLevel()).getSelection(player.getUUID()));
     }
 }

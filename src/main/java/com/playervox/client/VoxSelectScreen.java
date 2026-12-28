@@ -1,9 +1,11 @@
 package com.playervox.client;
 
 import com.mojang.blaze3d.systems.RenderSystem;
+import com.playervox.PlayerVoxMod;
 import com.playervox.common.loader.VoxPackMeta;
 import com.playervox.common.network.NetworkHandler;
 import com.playervox.common.network.PacketSelectVoxPack;
+import net.minecraft.Util;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
@@ -14,8 +16,11 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.api.distmarker.OnlyIn;
+import net.minecraftforge.fml.loading.FMLPaths;
 
 import javax.annotation.Nullable;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -80,6 +85,30 @@ public class VoxSelectScreen extends Screen {
 
         String selected = VoxClientState.getSelectedPackId();
         this.previewButton.active = selected != null && !selected.isEmpty();
+
+        // 快捷键映射按钮（右下角）→ 独立配置页
+        this.addRenderableWidget(Button.builder(
+                Component.translatable("gui.playervox.hotkey.open"),
+                b -> this.minecraft.setScreen(new VoxHotkeyScreen(this))
+        ).pos(this.width - 130, this.height - 30).size(120, 20).build());
+
+        // 打开语音包目录按钮（左下角）
+        this.addRenderableWidget(Button.builder(
+                Component.translatable("gui.playervox.open_pack_dir"),
+                b -> openVoxPacksDir()
+        ).pos(10, this.height - 30).size(120, 20).build());
+    }
+
+    /** 用系统文件管理器打开放置语音包的 vox_packs 目录（不存在时先创建） */
+    private void openVoxPacksDir() {
+        Path voxPacksDir = FMLPaths.GAMEDIR.get().resolve("vox_packs");
+        try {
+            Files.createDirectories(voxPacksDir);
+        } catch (Exception e) {
+            PlayerVoxMod.LOGGER.error("PlayerVOX: 无法创建 vox_packs 目录: {}", e.getMessage());
+            return;
+        }
+        Util.getPlatform().openFile(voxPacksDir.toFile());
     }
 
     @Override

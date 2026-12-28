@@ -8,6 +8,7 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.api.distmarker.OnlyIn;
+import net.minecraftforge.client.gui.widget.ForgeSlider;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -33,6 +34,7 @@ public class VoxClientSettingsScreen extends Screen {
     private EditBox scaleInput;
     private EditBox nameColorInput;
     private EditBox sensitivityInput;
+    private ForgeSlider voiceVolumeSlider;
 
     /** 可滚动控件列表（底部按钮不在其中） */
     private final List<AbstractWidget> scrollableWidgets = new ArrayList<>();
@@ -53,6 +55,8 @@ public class VoxClientSettingsScreen extends Screen {
     private int hintVY;
     private int radialSectionVY;
     private int sensitivityRowVY;
+    private int volumeSectionVY;
+    private int voiceVolumeRowVY;
 
     public VoxClientSettingsScreen(Screen parent) {
         super(Component.translatable("gui.playervox.client_settings"));
@@ -143,6 +147,30 @@ public class VoxClientSettingsScreen extends Screen {
         // 鼠标灵敏度
         sensitivityRowVY = vy;
         sensitivityInput = addScrollableEditBox(inputX, vy, inputW, String.valueOf(config.sensitivity), "Sens");
+        vy += ROW_H + SECTION_GAP;
+
+        // ===== 音量调节分类标题 =====
+        volumeSectionVY = vy;
+        vy += SECTION_GAP;
+
+        // 语音包音量滑条（0% ~ 200%，默认 100%）
+        voiceVolumeRowVY = vy;
+        voiceVolumeSlider = new ForgeSlider(
+                inputX, 0, 120, INPUT_H,
+                Component.empty(), Component.literal("%"),
+                0, 200, config.voiceVolume * 100.0,
+                1, 0, true
+        ) {
+            @Override
+            protected void applyValue() {
+                VoxClientConfig cfg = VoxClientConfig.get();
+                cfg.voiceVolume = (float) (this.getValue() / 100.0);
+                cfg.save();
+            }
+        };
+        addRenderableWidget(voiceVolumeSlider);
+        scrollableWidgets.add(voiceVolumeSlider);
+        setVirtualY(voiceVolumeSlider, voiceVolumeRowVY);
         vy += ROW_H;
 
         contentTotalH = vy;
@@ -167,6 +195,7 @@ public class VoxClientSettingsScreen extends Screen {
             cfg.showOwn = true;
             cfg.showOther = true;
             cfg.sensitivity = 0.6f;
+            cfg.voiceVolume = 1.0f;
             cfg.save();
             rebuildWidgets();
         }).pos(bx, by).size(btnW, INPUT_H).build());
@@ -204,6 +233,7 @@ public class VoxClientSettingsScreen extends Screen {
         setVirtualY(scaleInput, fieldRowVY[2]);
         setVirtualY(nameColorInput, fieldRowVY[3]);
         setVirtualY(sensitivityInput, sensitivityRowVY);
+        setVirtualY(voiceVolumeSlider, voiceVolumeRowVY);
 
         // Button：用它们在 scrollableWidgets 中的顺序还原虚拟 Y
         // 按 init 顺序：5个EditBox, showOwnBtn, showOtherBtn
@@ -325,6 +355,14 @@ public class VoxClientSettingsScreen extends Screen {
         // 灵敏度标签
         int sly = toScreenY(sensitivityRowVY) + 6;
         g.drawString(this.font, Component.translatable("gui.playervox.radial_sensitivity"), labelX, sly, 0xE0E0E0);
+
+        // 音量调节分类标题
+        int volY = toScreenY(volumeSectionVY);
+        g.drawCenteredString(this.font, Component.translatable("gui.playervox.category_volume"), cx, volY, 0x55FF55);
+
+        // 语音包音量标签
+        int vly = toScreenY(voiceVolumeRowVY) + 6;
+        g.drawString(this.font, Component.translatable("gui.playervox.voice_volume"), labelX, vly, 0xE0E0E0);
 
         // 滚动区域内的控件
         for (AbstractWidget w : scrollableWidgets) {

@@ -1,11 +1,13 @@
 package com.playervox.client;
 
+import com.mojang.blaze3d.platform.InputConstants;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.*;
 import com.playervox.common.network.NetworkHandler;
 import com.playervox.common.network.PacketRadialSelect;
 import com.playervox.common.radial.RadialRegistry;
 import com.playervox.common.radial.RadialSlotDefinition;
+import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
@@ -15,8 +17,7 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.util.FormattedCharSequence;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.api.distmarker.OnlyIn;
-import net.minecraftforge.client.event.RenderGuiOverlayEvent;
-import net.minecraftforge.client.gui.overlay.VanillaGuiOverlay;
+import net.minecraftforge.client.event.RenderGuiEvent;
 import org.joml.Matrix4f;
 import org.lwjgl.glfw.GLFW;
 
@@ -25,7 +26,14 @@ import java.util.List;
 /**
  * 语音轮盘 HUD Overlay。
  * 不使用 Screen，玩家可自由移动；视角转动由 MouseHandlerMixin 阻止。
- * 鼠标增量通过 GLFW 光标位置差值计算，用于扇区选择。
+ *
+ * 鼠标输入独占：
+ *   - 打开时强制把鼠标抓取进 GLFW_CURSOR_DISABLED 状态，并用相对位移驱动虚拟光标
+ *     （不再轮询 glfwGetCursorPos，也不再依赖外部模组留下的光标状态）；
+ *   - 轮盘打开期间每 tick 都会重新确保抓取，防止其他模组释放鼠标导致光标动不了；
+ *   - 鼠标按键 / 滚轮事件在轮盘打开时被拦截，不会攻击 / 使用物品 / 切物品；
+ *   - 关闭时恢复打开前的鼠标抓取状态。
+ * 鼠标增量由 MouseHandlerMixin 从 MouseHandler 的 accumulatedDX/DY 取出传入。
  */
 @OnlyIn(Dist.CLIENT)
 public class RadialOverlay {
@@ -43,9 +51,8 @@ public class RadialOverlay {
     private static float cursorX = 0;
     private static float cursorY = 0;
 
-    /** GLFW 光标上一帧的绝对位置 */
-    private static double lastGlfwX = 0;
-    private static double lastGlfwY = 0;
+    /** 打开轮盘之前鼠标是否处于抓取状态（关闭时用于恢复） */
+    private static boolean mouseWasGrabbed = false;
 
     /** Mixin 查询用 */
     public static boolean isActive() {
@@ -69,11 +76,7 @@ public class RadialOverlay {
         int maxPage = RadialRegistry.getPageCount(packId);
         if (currentPage < 1 || currentPage > maxPage) currentPage = 1;
 
-        // 记录当前 GLFW 光标位置作为基准
-        double[] xArr = new double[1], yArr = new double[1];
-        GLFW.glfwGetCursorPos(mc.getWindow().getWindow(), xArr, yArr);
-        lastGlfwX = xArr[0];
-        lastGlfwY = yArr[0];
+        captureMouse(mc);
     }
 
     public static void close() {
@@ -81,17 +84,83 @@ public class RadialOverlay {
         isOpen = false;
 
         String packId = VoxClientState.getSelectedPackId();
-        if (packId == null || packId.isEmpty()) return;
+        if (packId != null && !packId.isEmpty()) {
+            RadialPageState.setPage(packId, currentPage);
 
-        RadialPageState.setPage(packId, currentPage);
-
-        if (hoveredSlotIndex >= 0) {
-            List<RadialSlotDefinition> pageSlots = RadialRegistry.getSlotsForPage(packId, currentPage);
-            if (hoveredSlotIndex < pageSlots.size()) {
-                RadialSlotDefinition selected = pageSlots.get(hoveredSlotIndex);
-                NetworkHandler.INSTANCE.sendToServer(new PacketRadialSelect(selected.id.toString()));
+            if (hoveredSlotIndex >= 0) {
+                List<RadialSlotDefinition> pageSlots = RadialRegistry.getSlotsForPage(packId, currentPage);
+                if (hoveredSlotIndex < pageSlots.size()) {
+                    RadialSlotDefinition selected = pageSlots.get(hoveredSlotIndex);
+                    String slotId = selected.id.toString();
+                    // 该槽语音还没放完时再次选择同一槽位 → 立即停止（本地先停，服务端再广播给附近玩家）
+                    Minecraft mc = Minecraft.getInstance();
+                    int selfId = mc.player != null ? mc.player.getId() : -1;
+                    boolean stop = selfId >= 0
+                            && RadialSoundTracker.stopIfPlaying(mc, selfId, slotId);
+                    NetworkHandler.INSTANCE.sendToServer(new PacketRadialSelect(slotId, stop));
+                }
             }
         }
+
+        restoreMouse(Minecraft.getInstance());
+    }
+
+    // ── 鼠标输入独占 ──
+
+    /** 打开轮盘时抓取鼠标，并清掉残留的鼠标按键按下状态 */
+    private static void captureMouse(Minecraft mc) {
+        mouseWasGrabbed = mc.mouseHandler.isMouseGrabbed();
+        ensureMouseCaptured(mc);
+        // 清掉按键 clickCount / 按下状态，避免打开轮盘前按着的鼠标键继续攻击 / 使用物品；
+        // setAll() 会把仍然按住的键盘键重新同步回来（不影响 WASD 移动）。
+        KeyMapping.releaseAll();
+        KeyMapping.setAll();
+    }
+
+    /**
+     * 确保鼠标处于独占抓取状态（GLFW_CURSOR_DISABLED）。
+     * 每 tick 调用一次，兼容其他模组释放鼠标 / 修改光标模式的整合包环境。
+     */
+    public static void enforceCapture() {
+        if (!isOpen) return;
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null || mc.getWindow() == null) return;
+        ensureMouseCaptured(mc);
+    }
+
+    private static void ensureMouseCaptured(Minecraft mc) {
+        if (mc.screen != null || !mc.isWindowActive()) return;
+        if (!mc.mouseHandler.isMouseGrabbed()) {
+            mc.mouseHandler.grabMouse();
+        }
+        long window = mc.getWindow().getWindow();
+        if (GLFW.glfwGetInputMode(window, GLFW.GLFW_CURSOR) != GLFW.GLFW_CURSOR_DISABLED) {
+            // 其他模组把光标改回了普通模式：直接抢回来（不经过 setScreen，避免副作用）
+            InputConstants.grabOrReleaseMouse(window, GLFW.GLFW_CURSOR_DISABLED,
+                    mc.getWindow().getScreenWidth() / 2.0,
+                    mc.getWindow().getScreenHeight() / 2.0);
+            mc.mouseHandler.setIgnoreFirstMove();
+        }
+    }
+
+    /** 关闭轮盘时恢复打开前的鼠标抓取状态 */
+    private static void restoreMouse(Minecraft mc) {
+        if (mc == null || mc.getWindow() == null) return;
+        if (mc.screen != null) return; // 有界面接管鼠标，交给原版处理
+        if (mouseWasGrabbed) {
+            ensureMouseCaptured(mc);
+        } else if (mc.mouseHandler.isMouseGrabbed()) {
+            mc.mouseHandler.releaseMouse();
+        }
+    }
+
+    /** MouseHandlerMixin 在 turnPlayer 清零 accumulatedDX/DY 之前调用 */
+    public static void onMouseDelta(double dx, double dy) {
+        if (!isOpen) return;
+        if (dx == 0.0D && dy == 0.0D) return;
+        float sensitivity = VoxClientConfig.get().sensitivity;
+        cursorX += (float) (dx * sensitivity);
+        cursorY += (float) (dy * sensitivity);
     }
 
     public static void onScroll(double delta) {
@@ -111,28 +180,15 @@ public class RadialOverlay {
         }
     }
 
-    /** 由 ClientSetup.onRenderGui 调用 */
-    public static void onRenderGui(RenderGuiOverlayEvent.Post event) {
+    /** 由 ClientSetup.onRenderGui 调用（挂在 RenderGuiEvent.Post 上，不依赖热键栏是否被隐藏/替换） */
+    public static void onRenderGui(RenderGuiEvent.Post event) {
         if (!isOpen) return;
-        if (event.getOverlay() != VanillaGuiOverlay.HOTBAR.type()) return;
 
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || mc.getWindow() == null) return;
 
         String packId = VoxClientState.getSelectedPackId();
         if (packId == null || packId.isEmpty()) return;
-
-        // 读取 GLFW 光标增量并累加到虚拟光标
-        double[] xArr = new double[1], yArr = new double[1];
-        GLFW.glfwGetCursorPos(mc.getWindow().getWindow(), xArr, yArr);
-        double dx = xArr[0] - lastGlfwX;
-        double dy = yArr[0] - lastGlfwY;
-        lastGlfwX = xArr[0];
-        lastGlfwY = yArr[0];
-
-        float sensitivity = VoxClientConfig.get().sensitivity;
-        cursorX += (float) (dx * sensitivity);
-        cursorY += (float) (dy * sensitivity);
 
         // 渲染
         GuiGraphics graphics = event.getGuiGraphics();

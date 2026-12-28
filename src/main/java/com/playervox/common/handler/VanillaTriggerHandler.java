@@ -7,6 +7,7 @@ import com.playervox.PlayerVoxMod;
 import com.playervox.common.network.NetworkHandler;
 import com.playervox.common.network.PacketPlaySound;
 import com.playervox.common.trigger.TriggerEvaluator;
+import com.playervox.common.trigger.TriggerRegistry;
 import net.minecraft.commands.Commands;
 import net.minecraft.commands.arguments.EntityArgument;
 import net.minecraft.network.chat.Component;
@@ -214,6 +215,46 @@ public class VanillaTriggerHandler {
     // -------------------------------------------------------------------------
 
     /**
+     * 自定义触发快捷键（客户端 PacketFireCustomTrigger）的服务端入口。
+     *
+     * 只接受 trigger 名（不接受轮盘槽）。校验顺序：
+     *   1. 已选择语音包 → 不满足给提示；
+     *   2. 该语音包的 TriggerRegistry 里真实存在该 trigger → 不满足给提示；
+     *   3. 客户端声明的触发条件物品（requireItem）与玩家**真实**主/副手对不上 → 静默忽略（防作弊）。
+     *
+     * 播放走 {@link #fireForPlayer} 的 ignoreConditions=true 分支：冷却与全局占用照旧，
+     * 但**不匹配该 trigger 在语音包 JSON 里的 conditions**（键路径专用）。
+     */
+    public static void fireCustomTrigger(ServerPlayer player, String triggerName, String requireItem) {
+        if (player == null || triggerName == null || triggerName.isEmpty()) return;
+
+        String packId = VoxSelectionManager.get(player.serverLevel()).getSelection(player.getUUID());
+        if (packId == null || packId.isEmpty()) {
+            player.displayClientMessage(
+                    Component.translatable("gui.playervox.hotkey.err.no_pack"), true);
+            return;
+        }
+
+        if (!TriggerRegistry.getTriggerNames(packId).contains(triggerName)) {
+            PlayerVoxMod.LOGGER.warn("PlayerVOX: 玩家 {} 的快捷键触发了语音包 {} 中不存在的 trigger {}",
+                    player.getName().getString(), packId, triggerName);
+            player.displayClientMessage(
+                    Component.translatable("gui.playervox.hotkey.err.unknown_trigger", triggerName), true);
+            return;
+        }
+
+        // 触发条件：服务端用玩家真实主/副手再判一次，不满足静默忽略（不提示）
+        if (!CustomTriggerItems.heldItemMatches(player, requireItem)) {
+            PlayerVoxMod.LOGGER.debug("PlayerVOX: 玩家 {} 的快捷键条件物品 {} 不在主副手，忽略",
+                    player.getName().getString(), requireItem);
+            return;
+        }
+
+        // 键路径忽略该 trigger 在语音包 JSON 里的 conditions（事件路径不受影响）
+        fireForPlayer(player, triggerName, null, 0, null, null, null, true);
+    }
+
+    /**
      * 核心方法：查询玩家绑定的语音包 → 评估触发器 → 检查冷却 → 广播网络包。
      */
     public static void fireForPlayer(
@@ -239,6 +280,23 @@ public class VanillaTriggerHandler {
             Entity target,
             String extraString
     ) {
+        fireForPlayer(player, trigger, source, damage, healthPercent, target, extraString, false);
+    }
+
+    /**
+     * 同上，{@code ignoreConditions = true} 时忽略语音包 JSON 里的 conditions / once，
+     * 只按 trigger 名做权重随机（仅自定义快捷键路径使用）。
+     */
+    public static void fireForPlayer(
+            ServerPlayer player,
+            String trigger,
+            DamageSource source,
+            float damage,
+            @Nullable Float healthPercent,
+            Entity target,
+            String extraString,
+            boolean ignoreConditions
+    ) {
         // 获取玩家选择的语音包
         String packId = VoxSelectionManager.get(player.serverLevel()).getSelection(player.getUUID());
         if (packId == null || packId.isEmpty()) return; // 未选择语音包，不触发
@@ -250,9 +308,10 @@ public class VanillaTriggerHandler {
         if (!bypassGlobalLock && CooldownTracker.isGloballyLocked(player.getUUID(), currentTick)) return;
         if (CooldownTracker.isOnCooldown(player.getUUID(), trigger, currentTick)) return;
 
-        TriggerEvaluator.Result result = TriggerEvaluator.evaluate(
-                packId, trigger, player.getUUID(), source, damage, healthPercent, target, extraString
-        );
+        TriggerEvaluator.Result result = ignoreConditions
+                ? TriggerEvaluator.evaluateIgnoringConditions(packId, trigger)
+                : TriggerEvaluator.evaluate(
+                        packId, trigger, player.getUUID(), source, damage, healthPercent, target, extraString);
         if (result == null) return;
 
 // 冷却至少 3 tick 防抖，优先使用 JSON 定义的冷却

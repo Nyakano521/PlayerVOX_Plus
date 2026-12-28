@@ -84,15 +84,18 @@ public final class VoxPreviewPlayer {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null) return false;
 
+        float clientVolume = VoxClientConfig.channelVolumeFor(1.0f);
+        float pcmGain = VoxClientConfig.pcmGainFor(1.0f);
         SoundInstance instance = new VoxPositionedSoundInstance(
                 ModSounds.VOX.get(),
                 SoundSource.MASTER,
-                1.0f,
+                clientVolume,
                 1.0f,
                 mc.player.getX(),
                 mc.player.getY(),
                 mc.player.getZ(),
-                chosen.sound
+                chosen.sound,
+                pcmGain
         );
 
         mc.getSoundManager().play(instance);

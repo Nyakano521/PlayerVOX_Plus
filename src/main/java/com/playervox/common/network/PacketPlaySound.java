@@ -1,7 +1,9 @@
 package com.playervox.common.network;
 
 import com.playervox.client.ClientVoxSoundTracker;
+import com.playervox.client.RadialSoundTracker;
 import com.playervox.client.SubtitleOverlay;
+import com.playervox.client.VoxClientConfig;
 import com.playervox.client.VoxPositionedSoundInstance;
 import com.playervox.client.VoxSoundInstance;
 import com.playervox.common.init.ModSounds;
@@ -31,10 +33,18 @@ public class PacketPlaySound {
     private final String subtitle;   // nullable
     private final String playerName; // 发声玩家的游戏名
     private final double posX, posY, posZ; // 实体坐标，用于 entity==null 时的 fallback
+    private final String slotId;     // 轮盘语音的槽位 ID（nullable，普通触发器为 null）
 
     public PacketPlaySound(ResourceLocation sound, int entityId, float volume, float pitch,
                            String subtitle, String playerName,
                            double posX, double posY, double posZ) {
+        this(sound, entityId, volume, pitch, subtitle, playerName, posX, posY, posZ, null);
+    }
+
+    public PacketPlaySound(ResourceLocation sound, int entityId, float volume, float pitch,
+                           String subtitle, String playerName,
+                           double posX, double posY, double posZ,
+                           String slotId) {
         this.sound = sound;
         this.entityId = entityId;
         this.volume = volume;
@@ -44,6 +54,7 @@ public class PacketPlaySound {
         this.posX = posX;
         this.posY = posY;
         this.posZ = posZ;
+        this.slotId = slotId;
     }
 
     public static void encode(PacketPlaySound pkt, FriendlyByteBuf buf) {
@@ -59,6 +70,10 @@ public class PacketPlaySound {
         buf.writeDouble(pkt.posX);
         buf.writeDouble(pkt.posY);
         buf.writeDouble(pkt.posZ);
+        buf.writeBoolean(pkt.slotId != null);
+        if (pkt.slotId != null) {
+            buf.writeUtf(pkt.slotId);
+        }
     }
 
     public static PacketPlaySound decode(FriendlyByteBuf buf) {
@@ -72,7 +87,8 @@ public class PacketPlaySound {
         double posX = buf.readDouble();
         double posY = buf.readDouble();
         double posZ = buf.readDouble();
-        return new PacketPlaySound(sound, entityId, volume, pitch, subtitle, playerName, posX, posY, posZ);
+        String slotId = buf.readBoolean() ? buf.readUtf() : null;
+        return new PacketPlaySound(sound, entityId, volume, pitch, subtitle, playerName, posX, posY, posZ, slotId);
     }
 
     public static void handle(PacketPlaySound pkt, Supplier<NetworkEvent.Context> ctx) {
@@ -98,24 +114,33 @@ public class PacketPlaySound {
 
         Entity entity = mc.level.getEntity(pkt.entityId);
 
+        // 客户端语音包音量：通道音量限制在 0~1，超过 100% 的部分走 PCM 增益
+        float clientVolume = VoxClientConfig.channelVolumeFor(pkt.volume);
+        float pcmGain = VoxClientConfig.pcmGainFor(pkt.volume);
+
         SoundInstance instance;
         if (entity != null) {
             // 实体存在：绑定实体，跟踪位置（实体移除后自动冻结坐标）
             instance = new VoxSoundInstance(
                     ModSounds.VOX.get(), SoundSource.PLAYERS,
-                    pkt.volume, pkt.pitch, entity, pkt.sound
+                    clientVolume, pkt.pitch, entity, pkt.sound, pcmGain
             );
         } else {
             // 实体不存在（如死亡后已移除）：用服务端发来的坐标固定播放
             instance = new VoxPositionedSoundInstance(
                     ModSounds.VOX.get(), SoundSource.PLAYERS,
-                    pkt.volume, pkt.pitch,
-                    pkt.posX, pkt.posY, pkt.posZ, pkt.sound
+                    clientVolume, pkt.pitch,
+                    pkt.posX, pkt.posY, pkt.posZ, pkt.sound, pcmGain
             );
         }
 
         ClientVoxSoundTracker.put(pkt.entityId, instance);
         mc.getSoundManager().play(instance);
+
+        // 轮盘语音：登记 玩家 + 槽位 → 实例，供“再次选择同一槽位时停止”使用
+        if (pkt.slotId != null) {
+            RadialSoundTracker.register(mc, pkt.entityId, pkt.slotId, instance, pkt.sound);
+        }
 
         // 字幕处理
         if (pkt.subtitle != null) {

@@ -107,6 +107,45 @@ public class TriggerEvaluator {
     }
 
     /**
+     * 自定义快捷键专用入口：按 trigger 名取条目做权重随机，**完全忽略** JSON 里的 conditions
+     * 与 once 状态。
+     *
+     * 事件触发路径（hurt / kill / tacz_* 等）仍走 {@link #evaluate}，conditions 行为不变。
+     *
+     * @param namespace 语音包 ID（namespace）
+     * @param trigger   触发大类
+     * @return 选中条目；包内没有该 trigger 或权重总和不为正时返回 null
+     */
+    @Nullable
+    public static Result evaluateIgnoringConditions(String namespace, String trigger) {
+        List<TriggerDefinition> defs = TriggerRegistry.getByTrigger(namespace, trigger);
+        if (defs.isEmpty()) return null;
+
+        int totalWeight = 0;
+        for (TriggerDefinition def : defs) {
+            for (TriggerEntry entry : def.entries) {
+                totalWeight += Math.max(0, entry.weight);
+            }
+        }
+        if (totalWeight <= 0) return null;
+
+        int roll = RANDOM.nextInt(totalWeight);
+        int accumulated = 0;
+        for (TriggerDefinition def : defs) {
+            for (TriggerEntry entry : def.entries) {
+                int weight = Math.max(0, entry.weight);
+                if (weight == 0) continue;
+                accumulated += weight;
+                if (roll < accumulated) {
+                    // once 固定为 false：快捷键路径不参与 once 状态管理
+                    return new Result(entry.sound, def.cooldownTicks, false, "", entry.subtitle);
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
      * 返回指定 trigger 下所有带 once 标记的条件组 key 及其条件。
      * 结果来自 TriggerRegistry 在 reload() 时预计算的缓存，无遍历开销。
      */

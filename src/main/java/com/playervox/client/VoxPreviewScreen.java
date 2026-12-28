@@ -1,6 +1,5 @@
 package com.playervox.client;
 
-import com.playervox.common.preview.VoxPreviewIndex;
 import com.playervox.common.preview.VoxPreviewModels.RadialLine;
 import com.playervox.common.preview.VoxPreviewModels.TriggerLine;
 import net.minecraft.client.Minecraft;
@@ -89,17 +88,17 @@ public class VoxPreviewScreen extends Screen {
         this.list.resetEntries();
         switch (this.currentTab) {
             case GENERAL -> {
-                for (TriggerLine line : VoxPreviewIndex.buildGeneral(packId)) {
+                for (TriggerLine line : VoxClientPreviewIndex.buildGeneral(packId)) {
                     this.list.addEntry(PreviewEntry.trigger(line));
                 }
             }
             case CUSTOM -> {
-                for (TriggerLine line : VoxPreviewIndex.buildCustom(packId)) {
+                for (TriggerLine line : VoxClientPreviewIndex.buildCustom(packId)) {
                     this.list.addEntry(PreviewEntry.trigger(line));
                 }
             }
             case RADIAL -> {
-                for (RadialLine line : VoxPreviewIndex.buildRadial(packId)) {
+                for (RadialLine line : VoxClientPreviewIndex.buildRadial(packId)) {
                     this.list.addEntry(PreviewEntry.radial(line));
                 }
             }

@@ -2,6 +2,7 @@ package com.playervox.client;
 
 import com.playervox.PlayerVoxMod;
 import com.mojang.blaze3d.audio.OggAudioStream;
+import com.mojang.blaze3d.audio.SoundBuffer;
 import net.minecraft.resources.FileToIdConverter;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.packs.resources.Resource;
@@ -103,6 +104,71 @@ public class VoxSoundAssetsManager extends SimplePreparableReloadListener<Map<Re
             PlayerVoxMod.LOGGER.warn("PlayerVOX: 解码音频失败: {}", id);
             return null;
         }
+    }
+
+    /**
+     * 创建用于播放的 SoundBuffer。
+     * pcmGain > 1 时（语音包音量超过 100%）把 PCM 采样按增益放大并截幅到 PCM 范围，
+     * 从而绕过原版 SoundEngine 对通道音量的 0~1 钳制，实现 200% 等翻倍音量。
+     */
+    @Nullable
+    public SoundBuffer createSoundBuffer(ResourceLocation id, float pcmGain) {
+        SoundData data = getSoundData(id);
+        if (data == null) return null;
+        if (pcmGain <= 1.0001f) {
+            return new SoundBuffer(data.byteBuffer(), data.audioFormat());
+        }
+        ByteBuffer scaled = scalePcm(data.byteBuffer(), data.audioFormat(), pcmGain);
+        return new SoundBuffer(scaled != null ? scaled : data.byteBuffer(), data.audioFormat());
+    }
+
+    /**
+     * 复制并放大 PCM 采样。仅支持 16-bit / 8-bit PCM_SIGNED；
+     * 不修改缓存里的原始 ByteBuffer。
+     */
+    @Nullable
+    private static ByteBuffer scalePcm(ByteBuffer source, AudioFormat format, float gain) {
+        if (!AudioFormat.Encoding.PCM_SIGNED.equals(format.getEncoding())) return null;
+        int bytesPerSample = format.getSampleSizeInBits() / 8;
+        int channels = format.getChannels();
+        int frameSize = format.getFrameSize();
+        int dataLen = source.remaining();
+        if (bytesPerSample != 1 && bytesPerSample != 2) return null;
+        if (channels <= 0 || frameSize != bytesPerSample * channels) return null;
+        if (dataLen <= 0 || dataLen % frameSize != 0) return null;
+
+        int base = source.position();
+        ByteBuffer result = ByteBuffer.allocateDirect(dataLen);
+        boolean bigEndian = format.isBigEndian();
+
+        if (bytesPerSample == 2) {
+            for (int off = base; off < base + dataLen; off += 2) {
+                int sample = bigEndian
+                        ? (short) ((source.get(off) << 8) | (source.get(off + 1) & 0xFF))
+                        : (short) ((source.get(off) & 0xFF) | (source.get(off + 1) << 8));
+                int scaled = Math.round(sample * gain);
+                if (scaled > Short.MAX_VALUE) scaled = Short.MAX_VALUE;
+                if (scaled < Short.MIN_VALUE) scaled = Short.MIN_VALUE;
+                if (bigEndian) {
+                    result.put((byte) (scaled >> 8));
+                    result.put((byte) scaled);
+                } else {
+                    result.put((byte) scaled);
+                    result.put((byte) (scaled >> 8));
+                }
+            }
+        } else {
+            for (int off = base; off < base + dataLen; off++) {
+                int sample = source.get(off); // 有符号 8-bit
+                int scaled = Math.round(sample * gain);
+                if (scaled > Byte.MAX_VALUE) scaled = Byte.MAX_VALUE;
+                if (scaled < Byte.MIN_VALUE) scaled = Byte.MIN_VALUE;
+                result.put((byte) scaled);
+            }
+        }
+
+        result.flip();
+        return result;
     }
 
     /**

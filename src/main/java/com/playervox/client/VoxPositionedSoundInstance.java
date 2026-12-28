@@ -19,11 +19,12 @@ import javax.annotation.Nullable;
 public class VoxPositionedSoundInstance extends AbstractSoundInstance {
 
     private final ResourceLocation registryName;
+    private final float bufferGain;
 
     public VoxPositionedSoundInstance(SoundEvent soundEvent, SoundSource source,
                                       float volume, float pitch,
                                       double x, double y, double z,
-                                      ResourceLocation registryName) {
+                                      ResourceLocation registryName, float bufferGain) {
         super(soundEvent, source, SoundInstance.createUnseededRandom());
         this.volume = volume;
         this.pitch = pitch;
@@ -31,13 +32,12 @@ public class VoxPositionedSoundInstance extends AbstractSoundInstance {
         this.y = y;
         this.z = z;
         this.registryName = registryName;
+        this.bufferGain = bufferGain;
     }
 
     @Nullable
     public SoundBuffer getSoundBuffer() {
-        VoxSoundAssetsManager.SoundData data = VoxSoundAssetsManager.INSTANCE.getSoundData(registryName);
-        if (data == null) return null;
-        return new SoundBuffer(data.byteBuffer(), data.audioFormat());
+        return VoxSoundAssetsManager.INSTANCE.createSoundBuffer(registryName, bufferGain);
     }
 
     public ResourceLocation getRegistryName() {

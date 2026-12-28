@@ -11,9 +11,15 @@ import com.playervox.common.radial.RadialDatapackLoader;
 import com.playervox.common.loader.VoxPackFinder;
 import com.playervox.common.network.NetworkHandler;
 import com.playervox.common.network.PacketSyncRadialSlots;
+import com.playervox.common.network.PacketSyncTriggerNames;
+import com.playervox.common.network.PacketSyncTriggerPreview;
 import com.playervox.common.network.PacketSyncVoxPackList;
 import com.playervox.common.network.PacketSyncVoxSelection;
+import com.playervox.common.preview.VoxPreviewModels.PreviewEntry;
 import com.playervox.common.radial.RadialRegistry;
+import com.playervox.common.trigger.TriggerDefinition;
+import com.playervox.common.trigger.TriggerEntry;
+import com.playervox.common.trigger.TriggerRegistry;
 import net.minecraft.network.chat.Component;
 import com.playervox.compat.tacz.TaczCompat;
 import com.playervox.compat.sbw.SbwCompat;
@@ -33,6 +39,9 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 
 @Mod(PlayerVoxMod.MOD_ID)
 public class PlayerVoxMod {
@@ -122,6 +131,36 @@ public class PlayerVoxMod {
         NetworkHandler.INSTANCE.send(
                 PacketDistributor.PLAYER.with(() -> player),
                 new PacketSyncRadialSlots(allRadialSlots)
+        );
+
+        // 同步各语音包内实际存在的 trigger 名（快捷键映射界面 / 按键校验的严格来源）
+        Map<String, List<String>> triggerNames = new HashMap<>();
+        for (String namespace : TriggerRegistry.getNamespaces()) {
+            triggerNames.put(namespace, new ArrayList<>(TriggerRegistry.getTriggerNames(namespace)));
+        }
+        NetworkHandler.INSTANCE.send(
+                PacketDistributor.PLAYER.with(() -> player),
+                new PacketSyncTriggerNames(triggerNames)
+        );
+
+        // 同步各语音包触发器的试听数据（sound / weight / subtitle），
+        // 供多人联机时客户端的语音包预览界面构建内置 / 自定义触发器列表
+        Map<String, Map<String, List<PreviewEntry>>> triggerPreviews = new HashMap<>();
+        for (String namespace : TriggerRegistry.getNamespaces()) {
+            Map<String, List<PreviewEntry>> byTrigger = new HashMap<>();
+            for (TriggerDefinition def : TriggerRegistry.getAll(namespace)) {
+                List<PreviewEntry> entries = byTrigger.computeIfAbsent(def.trigger, k -> new ArrayList<>());
+                for (TriggerEntry e : def.entries) {
+                    if (e.sound != null) {
+                        entries.add(new PreviewEntry(e.sound, Math.max(1, e.weight), e.subtitle));
+                    }
+                }
+            }
+            triggerPreviews.put(namespace, byTrigger);
+        }
+        NetworkHandler.INSTANCE.send(
+                PacketDistributor.PLAYER.with(() -> player),
+                new PacketSyncTriggerPreview(triggerPreviews)
         );
 
         // 发送轮盘扇区加载冲突警告

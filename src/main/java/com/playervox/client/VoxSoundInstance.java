@@ -22,14 +22,16 @@ public class VoxSoundInstance extends EntityBoundSoundInstance {
 
     private final ResourceLocation registryName;
     private final Entity trackedEntity;
+    private final float bufferGain;
     private boolean entityLost = false;
 
     public VoxSoundInstance(SoundEvent soundEvent, SoundSource source,
                             float volume, float pitch, Entity entity,
-                            ResourceLocation registryName) {
+                            ResourceLocation registryName, float bufferGain) {
         super(soundEvent, source, volume, pitch, entity, 0L);
         this.registryName = registryName;
         this.trackedEntity = entity;
+        this.bufferGain = bufferGain;
     }
 
     @Override
@@ -51,10 +53,8 @@ public class VoxSoundInstance extends EntityBoundSoundInstance {
 
     @Nullable
     public SoundBuffer getSoundBuffer() {
-        VoxSoundAssetsManager.SoundData data = VoxSoundAssetsManager.INSTANCE.getSoundData(registryName);
-        if (data == null) return null;
-        // 立体声已在加载阶段转为单声道，直接使用
-        return new SoundBuffer(data.byteBuffer(), data.audioFormat());
+        // 立体声已在加载阶段转为单声道；bufferGain > 1 时对 PCM 采样做放大（>100% 音量）
+        return VoxSoundAssetsManager.INSTANCE.createSoundBuffer(registryName, bufferGain);
     }
 
     public ResourceLocation getRegistryName() {

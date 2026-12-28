@@ -1,6 +1,8 @@
 package com.playervox.common.network;
 
+import com.playervox.client.RadialSoundTracker;
 import com.playervox.client.SubtitleOverlay;
+import com.playervox.client.VoxClientConfig;
 import com.playervox.client.VoxPositionedSoundInstance;
 import com.playervox.common.init.ModSounds;
 import com.playervox.client.VoxSoundInstance;
@@ -24,14 +26,16 @@ public class PacketRadialAck {
 
     private final ResourceLocation sound; // null 表示冷却拒绝
     private final int entityId;
+    private final String slotId;          // 轮盘槽 ID（用于再次选择同一槽时停止）
     private final String subtitle;        // nullable
     private final String playerName;
     private final double posX, posY, posZ;
 
-    public PacketRadialAck(ResourceLocation sound, int entityId, String subtitle, String playerName,
-                           double posX, double posY, double posZ) {
+    public PacketRadialAck(ResourceLocation sound, int entityId, String slotId, String subtitle,
+                           String playerName, double posX, double posY, double posZ) {
         this.sound = sound;
         this.entityId = entityId;
+        this.slotId = slotId != null ? slotId : "";
         this.subtitle = subtitle;
         this.playerName = playerName;
         this.posX = posX;
@@ -46,6 +50,7 @@ public class PacketRadialAck {
             buf.writeResourceLocation(pkt.sound);
         }
         buf.writeInt(pkt.entityId);
+        buf.writeUtf(pkt.slotId);
         buf.writeBoolean(pkt.subtitle != null);
         if (pkt.subtitle != null) {
             buf.writeUtf(pkt.subtitle);
@@ -60,13 +65,14 @@ public class PacketRadialAck {
         boolean hasSound = buf.readBoolean();
         ResourceLocation sound = hasSound ? buf.readResourceLocation() : null;
         int entityId = buf.readInt();
+        String slotId = buf.readUtf();
         boolean hasSub = buf.readBoolean();
         String subtitle = hasSub ? buf.readUtf() : null;
         String playerName = buf.readUtf();
         double posX = buf.readDouble();
         double posY = buf.readDouble();
         double posZ = buf.readDouble();
-        return new PacketRadialAck(sound, entityId, subtitle, playerName, posX, posY, posZ);
+        return new PacketRadialAck(sound, entityId, slotId, subtitle, playerName, posX, posY, posZ);
     }
 
     public static void handle(PacketRadialAck pkt, Supplier<NetworkEvent.Context> ctx) {
@@ -85,20 +91,29 @@ public class PacketRadialAck {
 
         Entity entity = mc.level.getEntity(pkt.entityId);
 
+        // 客户端语音包音量：通道音量限制在 0~1，超过 100% 的部分走 PCM 增益
+        float clientVolume = VoxClientConfig.channelVolumeFor(1.0f);
+        float pcmGain = VoxClientConfig.pcmGainFor(1.0f);
+
         net.minecraft.client.resources.sounds.SoundInstance instance;
         if (entity != null) {
             instance = new VoxSoundInstance(
                     ModSounds.VOX.get(), SoundSource.PLAYERS,
-                    1.0f, 1.0f, entity, pkt.sound
+                    clientVolume, 1.0f, entity, pkt.sound, pcmGain
             );
         } else {
             instance = new VoxPositionedSoundInstance(
                     ModSounds.VOX.get(), SoundSource.PLAYERS,
-                    1.0f, 1.0f,
-                    pkt.posX, pkt.posY, pkt.posZ, pkt.sound
+                    clientVolume, 1.0f,
+                    pkt.posX, pkt.posY, pkt.posZ, pkt.sound, pcmGain
             );
         }
         mc.getSoundManager().play(instance);
+
+        // 登记自己的轮盘语音：再次选择同一槽位且未播完时立即停止
+        if (!pkt.slotId.isEmpty()) {
+            RadialSoundTracker.register(mc, pkt.entityId, pkt.slotId, instance, pkt.sound);
+        }
 
         // 字幕
         if (pkt.subtitle != null) {
